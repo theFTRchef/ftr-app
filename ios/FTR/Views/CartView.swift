@@ -599,6 +599,8 @@ struct CheckoutView: View {
         defer { loadingDates = false }
         var q = ["kind": isLDS ? "lds" : isPre ? "preorder" : "catering", "fulfillment": isPre ? "pickup" : fulfillment]
         if let l = model.cart.liveDose { q["plates"] = String(l.total) }
+        // Pre-orders: send the dishes so each pickup day shows the cutoff that applies (Dose-in-a-Box can differ).
+        if isPre { q["items"] = model.cart.lines.map(\.itemId).joined(separator: ",") }
         guard let r = try? await (APIClient.shared.get("availability", query: q) as AvailabilityResponse) else { return }
         dates = r.dates
         if let o = r.fulfillmentOptions, !isLDS {

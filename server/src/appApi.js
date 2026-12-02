@@ -316,7 +316,8 @@ function probeCart(kind, plates) {
 
 /** Pickup days for a pre-order section, for the app. */
 function preorderInfo(menu, c) {
-  const days = preorders.open(menu).map(preorderDay);
+  // This section's own cutoff (Dose-in-a-Box can differ from the weekly specials).
+  const days = preorders.open(menu, Date.now(), [preorders.scopeOfCategory(c)]).map(preorderDay);
   return { flagship: !!c.flagship, days, next: days[0] || null };
 }
 function preorderDay(e) {
@@ -336,10 +337,14 @@ function availabilityPayload(query) {
   const f = flow();
   const menu = f.botMenu();
   if (query.kind === "preorder") {
+    // Newer apps send the cart's dish ids so each day shows the cutoff that applies.
+    const ids = String(query.items || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 40);
+    const scopes = ids.length ? preorders.scopesForCart(menu, ids.map((id) => ({ id, isPreorder: true }))) : null;
+    const days = preorders.open(menu, Date.now(), scopes);
     return {
       kind: "preorder",
       fulfillment: "pickup",
-      dates: preorders.open(menu).map((e) => ({
+      dates: days.map((e) => ({
         date: e.date,
         label: f.formatDateLabel(e.date),
         catering: false,
@@ -350,7 +355,7 @@ function availabilityPayload(query) {
         slots: [{ id: "slot:preorder", title: `Pickup at ${formatTimeLabel(e.pickupTime)}`, subtitle: `Order by ${e.orderByLabel}` }]
       })),
       fulfillmentOptions: { pickup: true, delivery: false },
-      preorderDays: preorders.open(menu).map(preorderDay)
+      preorderDays: days.map(preorderDay)
     };
   }
   const pt = pickupTimes(menu);
@@ -726,8 +731,11 @@ async function buildPreorder(phone, body) {
     cart.push({ ...item, qty, note, isPreorder: true });
   }
   const date = String(body.date || "");
-  const e = preorders.openEntry(menu, date);
-  if (!e) throw new ApiError(400, "Orders for that pickup day have closed. Please pick another day.", "date_gone");
+  const e = preorders.openForCart(menu, date, cart);
+  if (!e) {
+    const dibLate = preorders.openEntry(menu, date) && preorders.scopesForCart(menu, cart).includes("dib");
+    throw new ApiError(400, dibLate ? "Dose-in-a-Box orders for that pickup day have closed. Please pick another day, or remove the Dose-in-a-Box." : "Orders for that pickup day have closed. Please pick another day.", "date_gone");
+  }
   if (body.slotId && body.slotId !== "slot:preorder") throw new ApiError(400, "That time isn't available anymore. Please pick another.", "slot_gone");
   const full = preorders.capacityProblem(menu, date, cart);
   if (full) throw new ApiError(409, full, "sold_out");

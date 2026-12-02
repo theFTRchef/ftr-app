@@ -8,8 +8,15 @@
  * passes, Chef gets a WhatsApp prep list (how many of each to make).
  *
  *   menu.availability.preorders = [
- *     { date: "2026-11-13", pickupTime: "18:00", orderByDate: "2026-11-10", orderByTime: "18:00" }
+ *     { date: "2026-11-13", pickupTime: "18:00", orderByDate: "2026-11-10", orderByTime: "18:00",
+ *       dibOrderByDate: "2026-11-09", dibOrderByTime: "18:00" }   // optional
  *   ]
+ *
+ * Two cutoffs per pickup day ("scopes"):
+ *   weekly - Chef's weekly specials and any other pre-order section (orderBy*)
+ *   dib    - Dose-in-a-Box (dibOrderBy*; same as weekly when not set)
+ * A day is listed while either is open; a cart is checked against the
+ * cutoff of every dish in it.
  */
 const TZ = "America/New_York";
 const store = require("./jsonFile");
@@ -59,16 +66,52 @@ function normalize(e) {
   const pickupTime = isValidTime(e.pickupTime) ? e.pickupTime : DEFAULT_PICKUP_TIME;
   const orderByDate = /^\d{4}-\d{2}-\d{2}$/.test(e.orderByDate || "") && e.orderByDate <= e.date ? e.orderByDate : addDays(e.date, -DEFAULT_ORDER_BY_DAYS);
   const orderByTime = isValidTime(e.orderByTime) ? e.orderByTime : DEFAULT_ORDER_BY_TIME;
+  const hasDib = /^\d{4}-\d{2}-\d{2}$/.test(e.dibOrderByDate || "") && e.dibOrderByDate <= e.date;
+  const dibOrderByDate = hasDib ? e.dibOrderByDate : null;
+  const dibOrderByTime = hasDib ? (isValidTime(e.dibOrderByTime) ? e.dibOrderByTime : DEFAULT_ORDER_BY_TIME) : null;
+  const label = (d, t) => `${dayLabel(d)}, ${shortTime(t)}`;
+  const scopes = {
+    weekly: { cutoff: njTime(orderByDate, orderByTime), label: label(orderByDate, orderByTime) },
+    dib: hasDib ? { cutoff: njTime(dibOrderByDate, dibOrderByTime), label: label(dibOrderByDate, dibOrderByTime) } : null
+  };
+  if (!scopes.dib) scopes.dib = scopes.weekly;
+  const split = scopes.dib.cutoff !== scopes.weekly.cutoff;
   return {
     date: e.date,
     cancelled: e.cancelled === true,
     pickupTime,
     orderByDate,
     orderByTime,
-    cutoff: njTime(orderByDate, orderByTime),
+    dibOrderByDate,
+    dibOrderByTime,
+    scopes,
+    split,
+    // Listed while either cutoff is open.
+    cutoff: Math.max(scopes.weekly.cutoff, scopes.dib.cutoff),
     pickupLabel: `${dayLabel(e.date)} at ${formatTimeLabel(pickupTime)}`,
-    orderByLabel: `${dayLabel(orderByDate)}, ${shortTime(orderByTime)}`
+    orderByLabel: split ? `${scopes.weekly.label} (Dose-in-a-Box: ${scopes.dib.label})` : scopes.weekly.label
   };
+}
+
+/** Which cutoff a pre-order dish follows: "dib" for Dose-in-a-Box, else "weekly". */
+function scopeOfItem(menu, itemId) {
+  const c = (menu.categories || []).find((x) => isPreorderCategory(x) && (x.items || []).some((i) => i.id === itemId));
+  return c && c.id === DIB_ID ? "dib" : "weekly";
+}
+function scopeOfCategory(c) {
+  return c && c.id === DIB_ID ? "dib" : "weekly";
+}
+/** The scopes a cart's pre-order dishes need, e.g. ["dib"] or ["weekly", "dib"]. */
+function scopesForCart(menu, cart) {
+  const set = new Set();
+  for (const l of cart || []) if (l && l.isPreorder !== false && (l.id || l.itemId)) set.add(scopeOfItem(menu, l.id || l.itemId));
+  return [...set];
+}
+/** An entry seen through some scopes: the earliest of their cutoffs, and its label. */
+function forScopes(e, scopes) {
+  if (!scopes || !scopes.length) return e;
+  const pick = scopes.map((k) => e.scopes[k] || e.scopes.weekly).sort((a, b) => a.cutoff - b.cutoff)[0];
+  return { ...e, cutoff: pick.cutoff, orderByLabel: pick.label };
 }
 
 /** Every pickup day Chef has set, oldest first. */
@@ -77,13 +120,18 @@ function all(menu) {
   return (Array.isArray(list) ? list : []).map(normalize).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
-/** Pickup days customers can still order for (order-by time not passed). */
-function open(menu, now = Date.now()) {
-  return all(menu).filter((e) => now < e.cutoff && !e.cancelled);
+/** Pickup days customers can still order for (order-by time not passed). `scopes` narrows to some dishes' cutoffs. */
+function open(menu, now = Date.now(), scopes = null) {
+  return all(menu).map((e) => forScopes(e, scopes)).filter((e) => now < e.cutoff && !e.cancelled);
 }
 
-function openEntry(menu, date, now = Date.now()) {
-  return open(menu, now).find((e) => e.date === date) || null;
+function openEntry(menu, date, now = Date.now(), scopes = null) {
+  return open(menu, now, scopes).find((e) => e.date === date) || null;
+}
+
+/** The pickup day if every dish in this cart can still be ordered for it. */
+function openForCart(menu, date, cart, now = Date.now()) {
+  return openEntry(menu, date, now, scopesForCart(menu, cart));
 }
 
 function isPreorderCategory(c) {
@@ -107,7 +155,12 @@ function clean(list) {
       seen.add(e.date);
       const n = normalize(e);
       if (e.orderByDate && e.orderByDate > e.date) throw new Error(`Pre-order pickup ${e.date}: the order-by date must be on or before the pickup date`);
-      return { date: n.date, pickupTime: n.pickupTime, orderByDate: n.orderByDate, orderByTime: n.orderByTime, ...(n.cancelled ? { cancelled: true } : {}) };
+      if (e.dibOrderByDate && e.dibOrderByDate > e.date) throw new Error(`Pre-order pickup ${e.date}: the Dose-in-a-Box order-by date must be on or before the pickup date`);
+      return {
+        date: n.date, pickupTime: n.pickupTime, orderByDate: n.orderByDate, orderByTime: n.orderByTime,
+        ...(n.dibOrderByDate ? { dibOrderByDate: n.dibOrderByDate, dibOrderByTime: n.dibOrderByTime } : {}),
+        ...(n.cancelled ? { cancelled: true } : {})
+      };
     })
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 }
@@ -277,14 +330,15 @@ function isPreorderOrder(o) {
 const CLOSED = /declined|cancelled|released/i;
 
 /** What to make for one pickup day: totals per item and the orders. */
-function prepList(date) {
+function prepList(date, onlyIds = null) {
+  const keep = (l) => l.isPreorder && (!onlyIds || onlyIds.has(l.id));
   const orders = require("./orderDb")
     .all()
-    .filter((o) => o.eventDate === date && isPreorderOrder(o) && !CLOSED.test(o.status || ""));
+    .filter((o) => o.eventDate === date && isPreorderOrder(o) && !CLOSED.test(o.status || "") && (o.cart || []).some(keep));
   const totals = {};
   for (const o of orders) {
     for (const l of o.cart || []) {
-      if (!l.isPreorder) continue;
+      if (!keep(l)) continue;
       totals[l.title] = (totals[l.title] || 0) + Number(l.qty || 0);
     }
   }
@@ -302,12 +356,15 @@ function prepList(date) {
   };
 }
 
-function prepText(menu, e) {
-  const p = prepList(e.date);
-  if (!p.orders.length) return `Pre-orders for pickup ${e.pickupLabel} are closed - no orders this time.`;
-  const mins = dayStatus(menu, e.date).filter((st) => st.min > 0);
+function prepText(menu, e, scope = null) {
+  // With separate cutoffs, each list covers only the dishes that just closed.
+  const ids = scope ? new Set(preItems(menu).filter((i) => scopeOfItem(menu, i.id) === scope).map((i) => i.id)) : null;
+  const what = scope === "dib" ? "Dose-in-a-Box pre-orders" : scope === "weekly" ? "Weekly specials pre-orders" : "Pre-orders";
+  const p = prepList(e.date, ids);
+  if (!p.orders.length) return `${what} for pickup ${e.pickupLabel} are closed - no orders this time.`;
+  const mins = dayStatus(menu, e.date).filter((st) => st.min > 0 && (!ids || ids.has(st.itemId)));
   return (
-    `PREP LIST - pre-orders closed for pickup ${e.pickupLabel}\n\n` +
+    `PREP LIST - ${what.toLowerCase()} closed for pickup ${e.pickupLabel}\n\n` +
     p.totals.map((t) => `${t.qty} x ${t.title}`).join("\n") +
     (mins.length ? `\n\n` + mins.map((st) => `${st.title}: ${st.ordered >= st.min ? "minimum reached" : `BELOW your minimum of ${st.min}`} (${st.ordered} ordered)`).join("\n") +
       (mins.some((st) => st.ordered < st.min) ? `\nTo cancel this batch, open Chef's Kitchen > Today > Cancel this batch (every customer is told).` : "") : "") +
@@ -328,14 +385,19 @@ function checkCutoffs(now = Date.now()) {
   }
   const sent = store.read("preorder-prep-sent.json", {}) || {};
   for (const e of all(menu)) {
-    // Sent after this cutoff already? (If Chef reopened orders and moved the
-    // order-by time later, the earlier list doesn't count: send a fresh one.)
-    if (now < e.cutoff || now - e.cutoff > 2 * 24 * 3600 * 1000 || (sent[e.date] && Date.parse(sent[e.date]) >= e.cutoff)) continue;
-    sent[e.date] = new Date(now).toISOString();
-    store.write("preorder-prep-sent.json", sent);
-    require("./messaging")
-      .sendText(owner, prepText(menu, e))
-      .catch((err) => console.error(`Prep list for ${e.date} not sent:`, err.message));
+    // One list per cutoff: one for the day, or one each for weekly specials
+    // and Dose-in-a-Box when Chef gave Dose-in-a-Box its own order-by time.
+    const runs = e.split ? [["weekly", e.date, e.scopes.weekly.cutoff], ["dib", `${e.date}:dib`, e.scopes.dib.cutoff]] : [[null, e.date, e.scopes.weekly.cutoff]];
+    for (const [scope, key, cutoff] of runs) {
+      // Sent after this cutoff already? (If Chef reopened orders and moved the
+      // order-by time later, the earlier list doesn't count: send a fresh one.)
+      if (now < cutoff || now - cutoff > 2 * 24 * 3600 * 1000 || (sent[key] && Date.parse(sent[key]) >= cutoff)) continue;
+      sent[key] = new Date(now).toISOString();
+      store.write("preorder-prep-sent.json", sent);
+      require("./messaging")
+        .sendText(owner, prepText(menu, e, scope))
+        .catch((err) => console.error(`Prep list for ${key} not sent:`, err.message));
+    }
   }
 }
 
@@ -353,6 +415,10 @@ function startWatcher() {
 }
 
 module.exports = {
+  scopeOfItem,
+  scopeOfCategory,
+  scopesForCart,
+  openForCart,
   DIB_ID,
   all,
   open,
