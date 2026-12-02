@@ -243,6 +243,8 @@ private fun CheckoutSheet(model: AppModel, onBack: () -> Unit, onDismiss: () -> 
         loadingDates = true
         val q = mutableMapOf("kind" to (if (isLDS) "lds" else if (isPre) "preorder" else "catering"), "fulfillment" to (if (isPre) "pickup" else fulfillment))
         model.cart.liveDose?.let { q["plates"] = it.total.toString() }
+        // Pre-orders: send the dishes so each pickup day shows the cutoff that applies (Dose-in-a-Box can differ).
+        if (isPre) q["items"] = model.cart.lines.joinToString(",") { it.itemId }
         val r = runCatching { Api.get<AvailabilityResponse>("availability", q) }.getOrNull()
         loadingDates = false
         r ?: return

@@ -211,7 +211,7 @@ function availabilitySummary(menu) {
 function timeOptionsFor(menu, d, cart, fulfillment) {
   const { hasLiveDose, hasPreorder } = cartOrderTypes(cart);
   if (hasPreorder) {
-    const e = d.preorder || preorders.openEntry(menu, d.date);
+    const e = preorders.openForCart(menu, d.date, cart);
     return e
       ? [{ id: "slot:preorder", title: `Pickup at ${formatTimeLabel(e.pickupTime)}`, description: `Order by ${e.orderByLabel}` }]
       : [];
@@ -419,10 +419,11 @@ function categoriesAllowedForCart(menu, cart, onlyDate) {
   const dates = upcomingDates(menu).filter((d) => !onlyDate || d.date === onlyDate);
   const cateringOpen = dates.some(offersCatering);
   const liveDoseOpen = dates.some(offersLiveDose);
-  const preorderOpen = preorders.open(menu).some((e) => !onlyDate || e.date === onlyDate);
+  // Each pre-order section follows its own cutoff (Dose-in-a-Box can close earlier or later).
+  const preorderOpenFor = (c) => preorders.open(menu, Date.now(), [preorders.scopeOfCategory(c)]).some((e) => !onlyDate || e.date === onlyDate);
   return menu.categories.filter((c) => {
     // Pre-order sections: their own order (pickup on Chef's pre-order days).
-    if (c.type === "preorder") return preorderOpen && !hasCatering && !hasLiveDose && (c.items || []).length > 0;
+    if (c.type === "preorder") return preorderOpenFor(c) && !hasCatering && !hasLiveDose && (c.items || []).length > 0;
     if (hasPreorder) return false;
     const isLds = c.type === "live-dose-station";
     // Hide an order type the chef has no open dates for.
@@ -3611,9 +3612,9 @@ async function handleIncoming(payload) {
         if (dateEntry) return sendSlotPrompt(from, menu, dateEntry, updated);
       }
       if (replyId === "slot:preorder") {
-        const e = preorders.openEntry(menu, session.selectedDate);
+        const e = preorders.openForCart(menu, session.selectedDate, session.cart);
         if (!e) {
-          await sendText(from, `Sorry - orders for that pickup day have closed. Please pick another day.`);
+          await sendText(from, `Sorry - orders for that pickup day have closed for what's in your cart. Please pick another day.`);
           const hasDates = await sendDatePrompt(from, menu, session);
           sessionStore.set(from, { ...session, step: dateStep(hasDates) });
           return;
@@ -3675,7 +3676,7 @@ async function handleIncoming(payload) {
     case "AWAITING_CONFIRM": {
       if (replyId === "confirm:yes" && cartOrderTypes(session.cart).hasPreorder) {
         // Someone else may have taken the last boxes while they were deciding.
-        const full = !preorders.openEntry(menu, session.selectedDate)
+        const full = !preorders.openForCart(menu, session.selectedDate, session.cart)
           ? "Sorry - orders for that pickup day have just closed."
           : preorders.capacityProblem(menu, session.selectedDate, session.cart);
         if (full) {

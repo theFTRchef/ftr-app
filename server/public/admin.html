@@ -735,11 +735,14 @@ function bookedText(e) { return e.bookedAM && e.bookedPM ? "lunch & dinner" : e.
 function ldsCat() { return S.menu.categories.find((c) => c.type === "live-dose-station"); }
 function preCats() { return S.menu.categories.filter((c) => c.type === "preorder"); }
 function shiftISO(iso, n) { const [y, m, d] = String(iso).split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); }
+function preLab(iso) { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }); }
 function preSummary(e) {
   if (!e || !e.date) return "";
-  const lab = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }); };
-  return "Customers order until " + lab(e.orderByDate || shiftISO(e.date, -3)) + " " + t12(e.orderByTime || "18:00") + ", pick up " + lab(e.date) + " " + t12(e.pickupTime || "18:00");
+  return "Customers order until " + preLab(e.orderByDate || shiftISO(e.date, -3)) + " " + t12(e.orderByTime || "18:00") +
+    (e.dibOrderByDate ? " (Dose-in-a-Box until " + preLab(e.dibOrderByDate) + " " + t12(e.dibOrderByTime || "18:00") + ")" : "") +
+    ", pick up " + preLab(e.date) + " " + t12(e.pickupTime || "18:00");
 }
+function hasDib() { return preCats().some((c) => c.id === "dose-in-a-box" && (c.items || []).some((i) => Number(i.price) > 0)); }
 /** Right now in New Jersey: { date: "2026-12-02", time: "13:41" }. */
 function njNow() {
   const p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date());
@@ -750,12 +753,18 @@ function njNow() {
 function preState(e) {
   const n = njNow(), at = (d, t) => d + " " + t, now = at(n.date, n.time);
   if (at(e.date, e.pickupTime || "18:00") <= now) return "past";
-  return at(e.orderByDate || shiftISO(e.date, -3), e.orderByTime || "18:00") <= now ? "closed" : "open";
+  const weeklyOpen = at(e.orderByDate || shiftISO(e.date, -3), e.orderByTime || "18:00") > now;
+  const dibOpen = e.dibOrderByDate ? at(e.dibOrderByDate, e.dibOrderByTime || "18:00") > now : weeklyOpen;
+  if (weeklyOpen && dibOpen) return "open";
+  if (!weeklyOpen && !dibOpen) return "closed";
+  return weeklyOpen ? "dib-closed" : "weekly-closed";
 }
 function preBadge(e) {
   const st = preState(e);
   if (st === "open") return '<span class="pill p-good">Taking orders</span>';
   if (st === "closed") return '<span class="pill p-wait">Orders closed</span>';
+  if (st === "dib-closed") return '<span class="pill p-good">Taking orders</span> <span class="pill p-wait">Dose-in-a-Box closed</span>';
+  if (st === "weekly-closed") return '<span class="pill p-wait">Weekly specials closed</span> <span class="pill p-good">Dose-in-a-Box open</span>';
   return '<span class="pill p-off">Pickup done</span>';
 }
 /** The next Friday whose Tuesday order-by day hasn't passed yet. */
@@ -2324,8 +2333,14 @@ function viewSetup() {
             '<label class="field"><span>Order by (day)</span><input type="date" data-pre="' + i + '" data-part="orderByDate" value="' + esc(e.orderByDate || shiftISO(e.date, -3)) + '" /></label>' +
             '<label class="field"><span>Order by (time)</span><input type="time" data-pre="' + i + '" data-part="orderByTime" value="' + esc(e.orderByTime || "18:00") + '" /></label>' +
           "</div>" +
+          (e.dibOrderByDate
+            ? '<div class="grid2">' +
+                '<label class="field"><span>Dose-in-a-Box order by (day)</span><input type="date" data-pre="' + i + '" data-part="dibOrderByDate" value="' + esc(e.dibOrderByDate) + '" /></label>' +
+                '<label class="field"><span>Dose-in-a-Box order by (time)</span><input type="time" data-pre="' + i + '" data-part="dibOrderByTime" value="' + esc(e.dibOrderByTime || "18:00") + '" /></label>' +
+              '</div><div><button class="btn sm" data-act="pre-dib" data-i="' + i + '">Use the same cutoff for Dose-in-a-Box</button></div>'
+            : hasDib() ? '<div><button class="btn sm" data-act="pre-dib" data-i="' + i + '">Set a different cutoff for Dose-in-a-Box</button></div>' : "") +
           '<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="small muted">' + preBadge(e) + " " + esc(preSummary(e)) + '</span><span class="row" style="gap:8px">' +
-            (preState(e) === "closed" ? '<button class="btn sm primary" data-act="pre-reopen" data-i="' + i + '">Reopen orders</button>' : "") +
+            (/closed/.test(preState(e)) ? '<button class="btn sm primary" data-act="pre-reopen" data-i="' + i + '">Reopen orders</button>' : "") +
             '<button class="btn sm danger" data-act="pre-del" data-i="' + i + '">Remove</button></span></div>' +
         "</div>").join("") : '<p class="small" style="margin:0"><b>No pickup days yet.</b> Dose-in-a-Box and pre-order sections stay hidden from customers until you add one.</p>') +
       '<div><button class="btn" data-act="pre-add">+ Add a pickup day</button> <span class="small muted">Next Friday 6 PM, order by Tuesday 6 PM – change as you like.</span></div>' +
@@ -2504,10 +2519,20 @@ document.addEventListener("click", (e) => {
       const options = [[shiftISO(e.date, -1), "18:00"], [e.date, minus(pick, 3)], [e.date, minus(pick, 1)]];
       const pickOpt = options.find(([d, t]) => d + " " + t > now);
       if (!pickOpt) { toast("Too close to pickup to reopen. Change the order-by time yourself.", true); break; }
-      e.orderByDate = pickOpt[0]; e.orderByTime = pickOpt[1];
+      const passed = (d, t) => d + " " + t <= now;
+      if (passed(e.orderByDate || shiftISO(e.date, -3), e.orderByTime || "18:00")) { e.orderByDate = pickOpt[0]; e.orderByTime = pickOpt[1]; }
+      if (e.dibOrderByDate && passed(e.dibOrderByDate, e.dibOrderByTime || "18:00")) { e.dibOrderByDate = pickOpt[0]; e.dibOrderByTime = pickOpt[1]; }
       markDirty(); render();
       toast("Reopened until " + preSummary(e).replace(/^Customers order until /, "").replace(/, pick up.*/, "") + ". Tap Save changes to make it live.");
       break;
+    }
+    case "pre-dib": {
+      // Give Dose-in-a-Box its own order-by time on this pickup day, or go back to one cutoff.
+      const e = (S.menu.availability.preorders || [])[+el.dataset.i];
+      if (!e) break;
+      if (e.dibOrderByDate) { delete e.dibOrderByDate; delete e.dibOrderByTime; }
+      else { e.dibOrderByDate = shiftISO(e.orderByDate || shiftISO(e.date, -3), -1); e.dibOrderByTime = e.orderByTime || "18:00"; }
+      markDirty(); render(); break;
     }
     case "pre-del": {
       (S.menu.availability.preorders || []).splice(+el.dataset.i, 1);
