@@ -328,7 +328,9 @@ function checkCutoffs(now = Date.now()) {
   }
   const sent = store.read("preorder-prep-sent.json", {}) || {};
   for (const e of all(menu)) {
-    if (now < e.cutoff || now - e.cutoff > 2 * 24 * 3600 * 1000 || sent[e.date]) continue;
+    // Sent after this cutoff already? (If Chef reopened orders and moved the
+    // order-by time later, the earlier list doesn't count: send a fresh one.)
+    if (now < e.cutoff || now - e.cutoff > 2 * 24 * 3600 * 1000 || (sent[e.date] && Date.parse(sent[e.date]) >= e.cutoff)) continue;
     sent[e.date] = new Date(now).toISOString();
     store.write("preorder-prep-sent.json", sent);
     require("./messaging")

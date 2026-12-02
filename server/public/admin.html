@@ -740,6 +740,24 @@ function preSummary(e) {
   const lab = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }); };
   return "Customers order until " + lab(e.orderByDate || shiftISO(e.date, -3)) + " " + t12(e.orderByTime || "18:00") + ", pick up " + lab(e.date) + " " + t12(e.pickupTime || "18:00");
 }
+/** Right now in New Jersey: { date: "2026-12-02", time: "13:41" }. */
+function njNow() {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date());
+  const g = (k) => p.find((x) => x.type === k).value;
+  return { date: g("year") + "-" + g("month") + "-" + g("day"), time: g("hour") + ":" + g("minute") };
+}
+/** "open", "closed" (order-by time passed, pickup still ahead) or "past" (pickup time passed). */
+function preState(e) {
+  const n = njNow(), at = (d, t) => d + " " + t, now = at(n.date, n.time);
+  if (at(e.date, e.pickupTime || "18:00") <= now) return "past";
+  return at(e.orderByDate || shiftISO(e.date, -3), e.orderByTime || "18:00") <= now ? "closed" : "open";
+}
+function preBadge(e) {
+  const st = preState(e);
+  if (st === "open") return '<span class="pill p-good">Taking orders</span>';
+  if (st === "closed") return '<span class="pill p-wait">Orders closed</span>';
+  return '<span class="pill p-off">Pickup done</span>';
+}
 /** The next Friday whose Tuesday order-by day hasn't passed yet. */
 function nextFriday() { let d = todayISO(); for (let i = 0; i < 8; i++) { d = shiftISO(d, 1); const [y, m, dd] = d.split("-").map(Number); if (new Date(Date.UTC(y, m - 1, dd)).getUTCDay() === 5) break; } while (shiftISO(d, -3) < todayISO()) d = shiftISO(d, 7); return d; }
 
@@ -2306,7 +2324,9 @@ function viewSetup() {
             '<label class="field"><span>Order by (day)</span><input type="date" data-pre="' + i + '" data-part="orderByDate" value="' + esc(e.orderByDate || shiftISO(e.date, -3)) + '" /></label>' +
             '<label class="field"><span>Order by (time)</span><input type="time" data-pre="' + i + '" data-part="orderByTime" value="' + esc(e.orderByTime || "18:00") + '" /></label>' +
           "</div>" +
-          '<div class="row" style="justify-content:space-between"><span class="small muted">' + esc(preSummary(e)) + '</span><button class="btn sm danger" data-act="pre-del" data-i="' + i + '">Remove</button></div>' +
+          '<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="small muted">' + preBadge(e) + " " + esc(preSummary(e)) + '</span><span class="row" style="gap:8px">' +
+            (preState(e) === "closed" ? '<button class="btn sm primary" data-act="pre-reopen" data-i="' + i + '">Reopen orders</button>' : "") +
+            '<button class="btn sm danger" data-act="pre-del" data-i="' + i + '">Remove</button></span></div>' +
         "</div>").join("") : '<p class="small" style="margin:0"><b>No pickup days yet.</b> Dose-in-a-Box and pre-order sections stay hidden from customers until you add one.</p>') +
       '<div><button class="btn" data-act="pre-add">+ Add a pickup day</button> <span class="small muted">Next Friday 6 PM, order by Tuesday 6 PM – change as you like.</span></div>' +
       (preCats().some((c) => c.items.some((i) => !(Number(i.price) > 0))) ? '<p class="small" style="margin:0;color:var(--turmeric-ink)">Dishes with no price stay hidden. Set the Dose-in-a-Box price under Menu.</p>' : "") +
@@ -2473,6 +2493,20 @@ document.addEventListener("click", (e) => {
           } catch (err) { sh.querySelector("#pcGo").disabled = false; toast(err.message, true); }
         })
       });
+      break;
+    }
+    case "pre-reopen": {
+      // Move the order-by time later so customers can order again for this pickup day.
+      const e = (S.menu.availability.preorders || [])[+el.dataset.i];
+      if (!e) break;
+      const n = njNow(), now = n.date + " " + n.time, pick = e.pickupTime || "18:00";
+      const minus = (t, h) => { const [hh, mm] = t.split(":").map(Number); const v = Math.max(0, hh * 60 + mm - h * 60); return String(Math.floor(v / 60)).padStart(2, "0") + ":" + String(v % 60).padStart(2, "0"); };
+      const options = [[shiftISO(e.date, -1), "18:00"], [e.date, minus(pick, 3)], [e.date, minus(pick, 1)]];
+      const pickOpt = options.find(([d, t]) => d + " " + t > now);
+      if (!pickOpt) { toast("Too close to pickup to reopen. Change the order-by time yourself.", true); break; }
+      e.orderByDate = pickOpt[0]; e.orderByTime = pickOpt[1];
+      markDirty(); render();
+      toast("Reopened until " + preSummary(e).replace(/^Customers order until /, "").replace(/, pick up.*/, "") + ". Tap Save changes to make it live.");
       break;
     }
     case "pre-del": {
