@@ -579,7 +579,9 @@ async function handleOwnerPaymentReply(ownerNumber, action, id) {
 /** Can Chef close this order out as paid in full? */
 function canMarkPaidInFull(order) {
   if (!order || order.paidInFull) return false;
-  if (order.payment) return order.payment.state === "paid";
+  // Deposit paid, still waiting, or released for no deposit: Chef can close it
+  // once the customer has paid everything (for example in person at pickup).
+  if (order.payment) return ["paid", "awaiting", "review", "released"].includes(order.payment.state);
   return order.status === STATUS.paid; // confirmed without a deposit (deposits off, or custom paid in person)
 }
 
@@ -619,7 +621,10 @@ async function markPaidInFull(id, ownerNumber, opts = {}) {
   const deposit = order.payment && order.payment.state === "paid" ? tax.cents(order.payment.depositDue) : 0;
   const at = new Date().toISOString();
   const closeOut = { due, received, note: cleanNote(opts.note), at, via: opts.via || "kitchen" };
+  // Paid in full without the deposit step: stop deposit reminders and the release check.
+  const payment = order.payment && order.payment.state !== "paid" ? { ...order.payment, state: "settled", settledAt: at } : order.payment;
   let updated = orderDb.update(id, {
+    ...(payment ? { payment } : {}),
     paidInFull: true, paidInFullAt: at, ...(pre ? {} : { taxRate: rate }), status: STATUS.closed,
     amountPaid: tax.cents(deposit + received), taxPaid: t.tax, closeOut
   });
