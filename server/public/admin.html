@@ -1045,6 +1045,7 @@ function depositHTML(p) {
       ((last.issues || []).length ? '<div class="note">Check: ' + esc(last.issues.join("; ")) + "</div>" : "");
   }
   if (p.state === "released") return amt + ' <span class="muted">not paid – released</span>';
+  if (p.state === "settled") return amt + ' <span class="muted">not needed – paid in full directly</span>';
   return amt + " due by " + esc(new Date(p.deadline).toLocaleString("en-US", { timeZone: TZ, weekday: "short", hour: "numeric", minute: "2-digit" }));
 }
 function canCancel(o) {
@@ -1100,13 +1101,13 @@ function decisionRow(o) {
   }
   if (o.pending && o.type === "custom" && !o.quoted) return '<div class="row decide">' + b("quote", "Send quote", "primary") + b("cdecline", "Decline", "danger") + "</div>";
   if (p && (p.state === "awaiting" || p.state === "review")) {
-    return '<div class="row decide">' + b("paid", "Payment received", "primary") + b("unpaid", "Not received") +
-      '<span class="small muted">' + (p.state === "review" ? "Check your bank app first." : "No screenshot yet - only mark it if you see the money.") + "</span></div>";
+    return '<div class="row decide">' + b("paid", "Payment received", "primary") + b("unpaid", "Not received") + b("fullpaid", "Paid in full") +
+      '<span class="small muted">' + (p.state === "review" ? "Check your bank app first." : "No screenshot yet - only mark it if you see the money.") + " Use Paid in full if they paid everything.</span></div>";
   }
   if (o.paidInFull) return '<div class="row decide">' + b("paynote", o.closeOut && o.closeOut.note ? "Edit payment note" : "Payment note") + '<span class="small muted">Correct the amount received or add a note. Only you see it.</span></div>';
   if (o.canPaidInFull || (S.mode !== "live" && o.status === "Confirmed" && !o.paidInFull && o.source !== "past")) {
     return '<div class="row decide">' + b("fullpaid", "Paid in full", "primary") +
-      '<span class="small muted">Tap once you have the balance of <b class="num">' + money(balanceDue(o), true) + "</b>. The order then closes.</span></div>";
+      '<span class="small muted">' + (p && p.state === "released" ? "Paid in person after all? Tap once you have the full " : "Tap once you have the balance of ") + '<b class="num">' + money(balanceDue(o), true) + "</b>. The order then closes.</span></div>";
   }
   return "";
 }
