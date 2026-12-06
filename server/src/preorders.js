@@ -9,7 +9,8 @@
  *
  *   menu.availability.preorders = [
  *     { date: "2026-11-13", pickupTime: "18:00", orderByDate: "2026-11-10", orderByTime: "18:00",
- *       dibOrderByDate: "2026-11-09", dibOrderByTime: "18:00" }   // optional
+ *       dibOrderByDate: "2026-11-09", dibOrderByTime: "18:00",   // optional
+ *       items: ["dose-in-a-box"] }                                // optional: dishes offered that day (all when absent)
  *   ]
  *
  * Two cutoffs per pickup day ("scopes"):
@@ -84,6 +85,7 @@ function normalize(e) {
     orderByTime,
     dibOrderByDate,
     dibOrderByTime,
+    items: Array.isArray(e.items) ? e.items.map(String) : null,
     scopes,
     split,
     // Listed while either cutoff is open.
@@ -107,6 +109,15 @@ function scopesForCart(menu, cart) {
   for (const l of cart || []) if (l && l.isPreorder !== false && (l.id || l.itemId)) set.add(scopeOfItem(menu, l.id || l.itemId));
   return [...set];
 }
+/** Is this dish offered on this pickup day? (Chef can pick the dishes per day; all when not set.) */
+function offers(e, itemId) {
+  return !e.items || e.items.includes(itemId);
+}
+/** Does this pickup day offer any dish of this scope? */
+function offersScope(menu, e, scope) {
+  return preItems(menu).some((i) => Number(i.price) > 0 && scopeOfItem(menu, i.id) === scope && offers(e, i.id));
+}
+
 /** An entry seen through some scopes: the earliest of their cutoffs, and its label. */
 function forScopes(e, scopes) {
   if (!scopes || !scopes.length) return e;
@@ -122,7 +133,10 @@ function all(menu) {
 
 /** Pickup days customers can still order for (order-by time not passed). `scopes` narrows to some dishes' cutoffs. */
 function open(menu, now = Date.now(), scopes = null) {
-  return all(menu).map((e) => forScopes(e, scopes)).filter((e) => now < e.cutoff && !e.cancelled);
+  return all(menu)
+    .filter((e) => !scopes || !scopes.length || scopes.every((k) => offersScope(menu, e, k)))
+    .map((e) => forScopes(e, scopes))
+    .filter((e) => now < e.cutoff && !e.cancelled);
 }
 
 function openEntry(menu, date, now = Date.now(), scopes = null) {
@@ -131,7 +145,8 @@ function openEntry(menu, date, now = Date.now(), scopes = null) {
 
 /** The pickup day if every dish in this cart can still be ordered for it. */
 function openForCart(menu, date, cart, now = Date.now()) {
-  return openEntry(menu, date, now, scopesForCart(menu, cart));
+  const e = openEntry(menu, date, now, scopesForCart(menu, cart));
+  return e && (cart || []).every((l) => !l || l.isPreorder === false || offers(e, l.id || l.itemId)) ? e : null;
 }
 
 function isPreorderCategory(c) {
@@ -159,6 +174,7 @@ function clean(list) {
       return {
         date: n.date, pickupTime: n.pickupTime, orderByDate: n.orderByDate, orderByTime: n.orderByTime,
         ...(n.dibOrderByDate ? { dibOrderByDate: n.dibOrderByDate, dibOrderByTime: n.dibOrderByTime } : {}),
+        ...(Array.isArray(e.items) ? { items: [...new Set(e.items.map((x) => String(x).slice(0, 80)))].slice(0, 100) } : {}),
         ...(n.cancelled ? { cancelled: true } : {})
       };
     })
@@ -222,11 +238,15 @@ function dayCounts(date, exceptOrderId = null) {
  */
 function dayStatus(menu, date, adding = {}) {
   const counts = dayCounts(date);
+  const raw = (menu.availability.preorders || []).find((x) => x.date === date);
+  const e = raw ? normalize(raw) : null;
   return preItems(menu)
     .filter((i) => Number(i.price) > 0)
     .map((i) => {
-      const min = Number(i.dayMin) > 0 ? Math.round(Number(i.dayMin)) : 0;
-      const max = Number(i.dayMax) > 0 ? Math.round(Number(i.dayMax)) : null;
+      // Not on this day's menu: shown as none left, which every app version already blocks.
+      const offered = !e || offers(e, i.id);
+      const min = offered && Number(i.dayMin) > 0 ? Math.round(Number(i.dayMin)) : 0;
+      const max = !offered ? 0 : Number(i.dayMax) > 0 ? Math.round(Number(i.dayMax)) : null;
       const ordered = counts[i.id] || 0;
       const add = Number(adding[i.id] || 0);
       return {
@@ -238,7 +258,8 @@ function dayStatus(menu, date, adding = {}) {
         max,
         left: max == null ? null : Math.max(0, max - ordered),
         needed: Math.max(0, min - ordered),
-        reached: min === 0 || ordered + add >= min
+        reached: min === 0 || ordered + add >= min,
+        ...(offered ? {} : { notOffered: true })
       };
     });
 }
@@ -249,6 +270,7 @@ function capacityProblem(menu, date, cart) {
   for (const l of cart || []) if (l.isPreorder) adding[l.id] = (adding[l.id] || 0) + Number(l.qty || 0);
   for (const st of dayStatus(menu, date, adding)) {
     if (st.max != null && st.adding > st.left) {
+      if (st.notOffered) return `Sorry - ${st.title} isn't on the menu for that pickup day. Please pick another day or remove it.`;
       return st.left === 0
         ? `Sorry - ${st.title} is sold out for that pickup day.`
         : `Sorry - only ${st.left} ${st.title} left for that pickup day. Please lower your amount.`;
@@ -268,6 +290,7 @@ function statusLines(menu, date, adding = {}) {
         else if (st.ordered >= st.min) parts.push(`${st.ordered} ordered - kitchen minimum of ${st.min} reached, the batch is on`);
         else parts.push(`${st.ordered} of ${st.min} ordered so far - ${st.min - st.ordered - st.adding > 0 ? `${st.min - st.ordered - st.adding} more needed` : "your order completes it"} to make the batch (kitchen minimum for the day)`);
       }
+      if (st.notOffered) return `${st.title}: not on the menu this pickup day.`;
       if (st.max != null) parts.push(st.left === 0 ? "sold out" : `${st.left} left`);
       return `${st.title}: ${parts.join(". ")}.`;
     });
@@ -415,6 +438,7 @@ function startWatcher() {
 }
 
 module.exports = {
+  offers,
   scopeOfItem,
   scopeOfCategory,
   scopesForCart,

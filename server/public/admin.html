@@ -740,7 +740,29 @@ function preSummary(e) {
   if (!e || !e.date) return "";
   return "Customers order until " + preLab(e.orderByDate || shiftISO(e.date, -3)) + " " + t12(e.orderByTime || "18:00") +
     (e.dibOrderByDate ? " (Dose-in-a-Box until " + preLab(e.dibOrderByDate) + " " + t12(e.dibOrderByTime || "18:00") + ")" : "") +
-    ", pick up " + preLab(e.date) + " " + t12(e.pickupTime || "18:00");
+    ", pick up " + preLab(e.date) + " " + t12(e.pickupTime || "18:00") + (preItemsLabel(e) ? " · " + preItemsLabel(e) : "");
+}
+/** Pre-order dishes customers can buy (priced), with their section. */
+function preDishes() { return preCats().flatMap((c) => (c.items || []).filter((i) => Number(i.price) > 0).map((i) => ({ id: i.id, title: i.title, cat: c.id, catTitle: c.title }))); }
+function preOffered(e, id) { return !Array.isArray(e.items) || e.items.includes(id); }
+function preItemsLabel(e) {
+  if (!Array.isArray(e.items)) return "";
+  const on = preDishes().filter((d) => e.items.includes(d.id));
+  if (!on.length) return "No dishes picked";
+  if (on.every((d) => d.cat === "dose-in-a-box")) return "Dose-in-a-Box only";
+  return on.length + " dish" + (on.length === 1 ? "" : "es") + " on the menu";
+}
+/** Chips to choose this pickup day's dishes. */
+function preItemsHTML(e, i) {
+  const dishes = preDishes();
+  if (!dishes.length) return "";
+  const sections = [...new Set(dishes.map((d) => d.catTitle))];
+  return '<div class="stack" style="gap:8px"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="small"><b>Dishes this day</b> <span class="muted">' + esc(preItemsLabel(e) || "All dishes") + "</span></span>" +
+    '<span class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm" data-act="pre-items-all" data-i="' + i + '">All dishes</button>' +
+    (hasDib() ? '<button class="btn sm" data-act="pre-items-dib" data-i="' + i + '">Dose-in-a-Box only</button>' : "") + "</span></div>" +
+    sections.map((title) => '<div><div class="small muted" style="margin-bottom:4px">' + esc(title) + '</div><div class="row" style="gap:6px;flex-wrap:wrap">' +
+      dishes.filter((d) => d.catTitle === title).map((d) => '<button class="chip" aria-pressed="' + preOffered(e, d.id) + '" data-act="pre-item" data-i="' + i + '" data-item="' + esc(d.id) + '">' + esc(d.title) + "</button>").join("") +
+      "</div></div>").join("") + "</div>";
 }
 function hasDib() { return preCats().some((c) => c.id === "dose-in-a-box" && (c.items || []).some((i) => Number(i.price) > 0)); }
 /** Right now in New Jersey: { date: "2026-12-02", time: "13:41" }. */
@@ -2340,6 +2362,7 @@ function viewSetup() {
                 '<label class="field"><span>Dose-in-a-Box order by (time)</span><input type="time" data-pre="' + i + '" data-part="dibOrderByTime" value="' + esc(e.dibOrderByTime || "18:00") + '" /></label>' +
               '</div><div><button class="btn sm" data-act="pre-dib" data-i="' + i + '">Use the same cutoff for Dose-in-a-Box</button></div>'
             : hasDib() ? '<div><button class="btn sm" data-act="pre-dib" data-i="' + i + '">Set a different cutoff for Dose-in-a-Box</button></div>' : "") +
+          preItemsHTML(e, i) +
           '<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="small muted">' + preBadge(e) + " " + esc(preSummary(e)) + '</span><span class="row" style="gap:8px">' +
             (/closed/.test(preState(e)) ? '<button class="btn sm primary" data-act="pre-reopen" data-i="' + i + '">Reopen orders</button>' : "") +
             '<button class="btn sm danger" data-act="pre-del" data-i="' + i + '">Remove</button></span></div>' +
@@ -2526,6 +2549,22 @@ document.addEventListener("click", (e) => {
       markDirty(); render();
       toast("Reopened until " + preSummary(e).replace(/^Customers order until /, "").replace(/, pick up.*/, "") + ". Tap Save changes to make it live.");
       break;
+    }
+    case "pre-item": case "pre-items-all": case "pre-items-dib": {
+      // Choose which pre-order dishes are on this pickup day's menu.
+      const e = (S.menu.availability.preorders || [])[+el.dataset.i];
+      if (!e) break;
+      const all = preDishes().map((d) => d.id);
+      if (a === "pre-items-all") delete e.items;
+      else if (a === "pre-items-dib") e.items = preDishes().filter((d) => d.cat === "dose-in-a-box").map((d) => d.id);
+      else {
+        const cur = new Set(Array.isArray(e.items) ? e.items : all), id = el.dataset.item;
+        if (cur.has(id)) cur.delete(id); else cur.add(id);
+        if (!cur.size) { toast("Keep at least one dish, or remove the pickup day.", true); break; }
+        e.items = all.filter((x) => cur.has(x));
+        if (e.items.length === all.length) delete e.items;
+      }
+      markDirty(); render(); break;
     }
     case "pre-dib": {
       // Give Dose-in-a-Box its own order-by time on this pickup day, or go back to one cutoff.

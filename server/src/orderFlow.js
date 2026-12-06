@@ -240,9 +240,12 @@ function timeOptionsFor(menu, d, cart, fulfillment) {
 
 function getAvailableDatesForCart(menu, cart, fulfillment, onlyDate) {
   if (cartOrderTypes(cart).hasPreorder) {
+    // Only days still open for every dish in the cart (own cutoff, and on that day's menu).
     return preorders
       .open(menu)
       .filter((e) => !onlyDate || e.date === onlyDate)
+      .map((e) => preorders.openForCart(menu, e.date, cart))
+      .filter(Boolean)
       .map((e) => preorderDateEntry(e));
   }
   return upcomingDates(menu)
