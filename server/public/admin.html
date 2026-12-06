@@ -740,7 +740,8 @@ function preSummary(e) {
   if (!e || !e.date) return "";
   return "Customers order until " + preLab(e.orderByDate || shiftISO(e.date, -3)) + " " + t12(e.orderByTime || "18:00") +
     (e.dibOrderByDate ? " (Dose-in-a-Box until " + preLab(e.dibOrderByDate) + " " + t12(e.dibOrderByTime || "18:00") + ")" : "") +
-    ", pick up " + preLab(e.date) + " " + t12(e.pickupTime || "18:00") + (preItemsLabel(e) ? " · " + preItemsLabel(e) : "");
+    ", pick up " + preLab(e.date) + " " + t12(e.pickupTime || "18:00") + (preItemsLabel(e) ? " · " + preItemsLabel(e) : "") +
+    Object.entries(e.limits || {}).map(([id, l]) => { const d = preDishes().find((x) => x.id === id); return d ? " · " + d.title + " batch " + (l.min || "–") + " to " + (l.max || "no limit") : ""; }).join("");
 }
 /** Pre-order dishes customers can buy (priced), with their section. */
 function preDishes() { return preCats().flatMap((c) => (c.items || []).filter((i) => Number(i.price) > 0).map((i) => ({ id: i.id, title: i.title, cat: c.id, catTitle: c.title }))); }
@@ -762,7 +763,15 @@ function preItemsHTML(e, i) {
     (hasDib() ? '<button class="btn sm" data-act="pre-items-dib" data-i="' + i + '">Dose-in-a-Box only</button>' : "") + "</span></div>" +
     sections.map((title) => '<div><div class="small muted" style="margin-bottom:4px">' + esc(title) + '</div><div class="row" style="gap:6px;flex-wrap:wrap">' +
       dishes.filter((d) => d.catTitle === title).map((d) => '<button class="chip" aria-pressed="' + preOffered(e, d.id) + '" data-act="pre-item" data-i="' + i + '" data-item="' + esc(d.id) + '">' + esc(d.title) + "</button>").join("") +
-      "</div></div>").join("") + "</div>";
+      "</div></div>").join("") +
+    // Dose-in-a-Box: this batch's minimum and most (blank = the dish's own setting).
+    dishes.filter((d) => d.cat === "dose-in-a-box" && preOffered(e, d.id)).map((d) => {
+      const it = (preCats().find((c) => c.id === d.cat).items || []).find((x) => x.id === d.id) || {};
+      const lim = (e.limits || {})[d.id] || {};
+      return '<div class="grid2">' +
+        '<label class="field"><span>' + esc(d.title) + ' batch minimum</span><input type="number" inputmode="numeric" min="1" data-pre="' + i + '" data-lim="' + esc(d.id) + '" data-limk="min" value="' + esc(lim.min != null ? String(lim.min) : "") + '" placeholder="' + esc(it.dayMin ? String(it.dayMin) + " (dish setting)" : "None") + '" /></label>' +
+        '<label class="field"><span>' + esc(d.title) + ' batch most</span><input type="number" inputmode="numeric" min="1" data-pre="' + i + '" data-lim="' + esc(d.id) + '" data-limk="max" value="' + esc(lim.max != null ? String(lim.max) : "") + '" placeholder="' + esc(it.dayMax ? String(it.dayMax) + " (dish setting)" : "No limit") + '" /></label></div>';
+    }).join("") + "</div>";
 }
 function hasDib() { return preCats().some((c) => c.id === "dose-in-a-box" && (c.items || []).some((i) => Number(i.price) > 0)); }
 /** Right now in New Jersey: { date: "2026-12-02", time: "13:41" }. */
@@ -2443,6 +2452,19 @@ document.addEventListener("input", (e) => {
     S.custQ = t.value;
     const pos = t.selectionStart; render();
     const el = $("#custSearch"); if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    return;
+  }
+  if (t.dataset.pre != null && t.dataset.lim) {
+    // This pickup day's batch minimum / most for a dish; blank goes back to the dish's own.
+    const e2 = (S.menu.availability.preorders || [])[+t.dataset.pre];
+    if (e2) {
+      const lims = e2.limits || (e2.limits = {}), cur = lims[t.dataset.lim] || (lims[t.dataset.lim] = {});
+      const n = parseInt(t.value, 10);
+      if (n > 0) cur[t.dataset.limk] = n; else delete cur[t.dataset.limk];
+      if (!Object.keys(cur).length) delete lims[t.dataset.lim];
+      if (!Object.keys(lims).length) delete e2.limits;
+      markDirty();
+    }
     return;
   }
   if (t.dataset.pre != null && t.dataset.part) {

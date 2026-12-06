@@ -10,7 +10,8 @@
  *   menu.availability.preorders = [
  *     { date: "2026-11-13", pickupTime: "18:00", orderByDate: "2026-11-10", orderByTime: "18:00",
  *       dibOrderByDate: "2026-11-09", dibOrderByTime: "18:00",   // optional
- *       items: ["dose-in-a-box"] }                                // optional: dishes offered that day (all when absent)
+ *       items: ["dose-in-a-box"],                                 // optional: dishes offered that day (all when absent)
+ *       limits: { "dose-in-a-box": { min: 10, max: 30 } } }       // optional: this batch's minimum / most (else the dish's own)
  *   ]
  *
  * Two cutoffs per pickup day ("scopes"):
@@ -86,6 +87,7 @@ function normalize(e) {
     dibOrderByDate,
     dibOrderByTime,
     items: Array.isArray(e.items) ? e.items.map(String) : null,
+    limits: cleanLimits(e.limits),
     scopes,
     split,
     // Listed while either cutoff is open.
@@ -109,6 +111,19 @@ function scopesForCart(menu, cart) {
   for (const l of cart || []) if (l && l.isPreorder !== false && (l.id || l.itemId)) set.add(scopeOfItem(menu, l.id || l.itemId));
   return [...set];
 }
+/** { itemId: { min, max } } with whole numbers only; empty values dropped. */
+function cleanLimits(raw) {
+  const out = {};
+  for (const [id, v] of Object.entries(raw && typeof raw === "object" ? raw : {})) {
+    const lim = {};
+    const n = (x) => (x === "" || x == null || !(Number(x) >= 0) ? null : Math.round(Number(x)));
+    if (n(v && v.min) != null && n(v.min) > 0) lim.min = n(v.min);
+    if (n(v && v.max) != null && n(v.max) > 0) lim.max = n(v.max);
+    if (Object.keys(lim).length) out[String(id).slice(0, 80)] = lim;
+  }
+  return out;
+}
+
 /** Is this dish offered on this pickup day? (Chef can pick the dishes per day; all when not set.) */
 function offers(e, itemId) {
   return !e.items || e.items.includes(itemId);
@@ -175,6 +190,11 @@ function clean(list) {
         date: n.date, pickupTime: n.pickupTime, orderByDate: n.orderByDate, orderByTime: n.orderByTime,
         ...(n.dibOrderByDate ? { dibOrderByDate: n.dibOrderByDate, dibOrderByTime: n.dibOrderByTime } : {}),
         ...(Array.isArray(e.items) ? { items: [...new Set(e.items.map((x) => String(x).slice(0, 80)))].slice(0, 100) } : {}),
+        ...(() => {
+          const limits = cleanLimits(e.limits);
+          for (const [id, l] of Object.entries(limits)) if (l.min != null && l.max != null && l.min > l.max) throw new Error(`Pre-order pickup ${e.date}: the batch minimum can't be more than the most (${id})`);
+          return Object.keys(limits).length ? { limits } : {};
+        })(),
         ...(n.cancelled ? { cancelled: true } : {})
       };
     })
@@ -245,8 +265,12 @@ function dayStatus(menu, date, adding = {}) {
     .map((i) => {
       // Not on this day's menu: shown as none left, which every app version already blocks.
       const offered = !e || offers(e, i.id);
-      const min = offered && Number(i.dayMin) > 0 ? Math.round(Number(i.dayMin)) : 0;
-      const max = !offered ? 0 : Number(i.dayMax) > 0 ? Math.round(Number(i.dayMax)) : null;
+      // This pickup day's batch minimum / most, else the dish's own.
+      const lim = (e && e.limits[i.id]) || {};
+      const dMin = lim.min != null ? lim.min : Number(i.dayMin) > 0 ? Math.round(Number(i.dayMin)) : 0;
+      const dMax = lim.max != null ? lim.max : Number(i.dayMax) > 0 ? Math.round(Number(i.dayMax)) : null;
+      const min = offered ? dMin : 0;
+      const max = !offered ? 0 : dMax;
       const ordered = counts[i.id] || 0;
       const add = Number(adding[i.id] || 0);
       return {
