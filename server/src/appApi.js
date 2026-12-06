@@ -340,7 +340,8 @@ function availabilityPayload(query) {
     // Newer apps send the cart's dish ids so each day shows the cutoff that applies.
     const ids = String(query.items || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 40);
     const scopes = ids.length ? preorders.scopesForCart(menu, ids.map((id) => ({ id, isPreorder: true }))) : null;
-    const days = preorders.open(menu, Date.now(), scopes);
+    // Only days that offer every dish in the cart.
+    const days = preorders.open(menu, Date.now(), scopes).filter((e) => ids.every((id) => preorders.offers(e, id)));
     return {
       kind: "preorder",
       fulfillment: "pickup",
