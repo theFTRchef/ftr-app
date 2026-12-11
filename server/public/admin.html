@@ -971,7 +971,7 @@ function confirmSheet({ title, text, confirmLabel, danger, typeWord, onConfirm }
 }
 
 // ---------------------------------------------------------------- routing
-const VIEWS = { today: viewToday, orders: viewOrders, calendar: viewCalendar, menu: viewMenu, customers: viewCustomers, reports: viewReports, setup: viewSetup, book: viewBook };
+const VIEWS = { today: viewToday, orders: viewOrders, calendar: viewCalendar, menu: viewMenu, customers: viewCustomers, reports: viewReports, setup: viewSetup, book: viewBook, expenses: viewExpenses };
 function route() {
   const h = location.hash.replace("#", "");
   if (VIEWS[h]) S.view = h;
@@ -1200,6 +1200,7 @@ function viewToday() {
   const hour = Number(new Date().toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: TZ }));
   const hello = hour < 12 ? "Good morning, Chef" : hour < 17 ? "Good afternoon, Chef" : "Good evening, Chef";
   return '<div><h2 class="h-page">' + hello + '</h2><p class="sub">' + esc(dateParts(t).long) + "</p></div>" +
+    '<a class="card pad row" href="#expenses" style="justify-content:space-between;gap:10px;text-decoration:none;color:inherit"><span><b>Expenses and receipts</b><br><span class="small muted">Snap a receipt and keep it for tax time</span></span><span class="btn sm">Add receipt</span></a>' +
     '<div class="kpis four">' +
       '<div class="card kpi' + (waiting.length + rangeCount ? " attn" : "") + '"><b>' + (waiting.length + rangeCount) + "</b><span>Waiting on you</span></div>" +
       '<div class="card kpi"><b>' + money(month.reduce((s, o) => s + Number(o.subtotal || 0), 0)) + "</b><span>Confirmed this month</span></div>" +
@@ -1644,6 +1645,7 @@ function viewReports() {
 
   const ranges = [["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All time"]];
   return '<div><h2 class="h-page">Reports</h2><p class="sub">Confirmed and paid-in-full orders, by the day they were placed. Sales are before NJ sales tax.</p></div>' +
+    '<a class="card pad row" href="#expenses" style="justify-content:space-between;gap:10px;text-decoration:none;color:inherit"><span><b>Expenses and receipts</b><br><span class="small muted">Business spending by category, for tax time</span></span><span class="btn sm">Open</span></a>' +
     '<div class="chips" role="group" aria-label="Report range">' + ranges.map((r) => '<button class="chip" data-act="range" data-r="' + r[0] + '" aria-pressed="' + (S.reportRange === r[0]) + '">' + r[1] + "</button>").join("") + "</div>" +
     '<div class="kpis four">' +
       '<div class="card kpi"><b>' + money(revenue) + "</b><span>Confirmed sales</span></div>" +
@@ -2263,6 +2265,130 @@ async function loadDevices() {
 }
 
 // ---------------------------------------------------------------- recipe book (Chef only)
+// ---------------------------------------------------------------- Expenses (receipts for tax time)
+let EXP = { year: String(new Date().getFullYear()), data: null };
+function viewExpenses() {
+  setTimeout(loadExpenses, 0);
+  return '<div><h2 class="h-page">Expenses</h2><p class="sub">Snap each business receipt, type what it was for, and keep it for tax time. Only you can see these.</p></div>' +
+    '<div class="card pad row" style="gap:10px;flex-wrap:wrap">' +
+      '<label class="btn primary">Take photo of receipt<input type="file" id="expCam" accept="image/*" capture="environment" hidden></label>' +
+      '<label class="btn">Choose photo<input type="file" id="expPick" accept="image/*" hidden></label></div>' +
+    '<div class="stack" id="expBox"><div class="card pad"><p class="small muted" style="margin:0">Loading…</p></div></div>';
+}
+function expErr(e) { try { return JSON.parse(e.message).error || e.message; } catch (x) { return e.message || "Something went wrong."; } }
+function expCat(id) { const c = ((EXP.data && EXP.data.categories) || []).find((x) => x.id === id); return c ? c.label : id; }
+/** Shrink a phone photo to a JPEG about 1,800 px on the long side (keeps uploads small and readable). */
+function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("That photo couldn't be opened. Try another.")); };
+    img.src = url;
+  });
+}
+async function loadExpenses() {
+  const box = document.getElementById("expBox");
+  if (!box) return;
+  ["expCam", "expPick"].forEach((id) => {
+    const f = document.getElementById(id);
+    if (!f || f.dataset.wired) return;
+    f.dataset.wired = "1";
+    f.addEventListener("change", async () => {
+      const file = f.files && f.files[0];
+      f.value = "";
+      if (!file) return;
+      try { expenseSheet(null, await shrinkPhoto(file)); } catch (e) { toast(e.message, true); }
+    });
+  });
+  if (S.mode !== "live") { box.innerHTML = '<div class="card pad"><p class="small muted" style="margin:0">Preview only. On the live admin page your receipts are listed here.</p></div>'; return; }
+  try { EXP.data = await api("GET", "/admin/api/expenses?year=" + EXP.year); } catch (e) { box.innerHTML = '<div class="card pad"><p class="small muted" style="margin:0">Couldn\'t load expenses. Open Expenses again to retry.</p></div>'; return; }
+  drawExpenses();
+}
+function drawExpenses() {
+  const box = document.getElementById("expBox"), d = EXP.data;
+  if (!box || !d) return;
+  const sm = d.summary;
+  const cats = Object.entries(sm.byCategory).sort((a, b) => b[1] - a[1]);
+  const top = Math.max(1, ...cats.map((c) => c[1]));
+  const head = '<div class="card pad stack"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+      '<label class="field" style="margin:0"><span>Year</span><select id="expYear">' + d.years.map((y) => '<option' + (y === d.year ? " selected" : "") + ">" + y + "</option>").join("") + "</select></label>" +
+      '<a class="btn" href="/admin/api/expenses.csv?year=' + d.year + '" download>Download for Excel</a></div>' +
+    '<div class="row" style="gap:18px;flex-wrap:wrap"><span><b class="num" style="font-size:1.4rem">' + money(sm.total, true) + '</b> <span class="muted">spent in ' + d.year + "</span></span>" +
+      '<span><b class="num">' + sm.count + '</b> <span class="muted">receipts</span></span>' +
+      '<span><b class="num">' + money(sm.salesTaxPaid, true) + '</b> <span class="muted">sales tax paid</span></span></div>' +
+    (cats.length ? '<div class="hbar">' + cats.map(([c, v]) => "<span>" + esc(expCat(c)) + '</span><span class="num muted">' + money(v, true) + '</span><div class="track"><i style="width:' + Math.round((v / top) * 100) + '%"></i></div>').join("") + "</div>" : "") +
+    (d.driveReady ? "" : '<p class="small muted" style="margin:0">Receipts are saved here. Copies go to Google Drive once the Drive folder is set up on the server.</p>') + "</div>";
+  const months = {};
+  d.list.forEach((e) => { (months[e.date.slice(0, 7)] = months[e.date.slice(0, 7)] || []).push(e); });
+  const body = Object.keys(months).length ? Object.entries(months).map(([m, list]) => {
+    const [y, mo] = m.split("-").map(Number);
+    const title = new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+    return '<div class="h-sec">' + esc(title) + ' <span class="muted num">' + money(sm.byMonth[m] || 0, true) + "</span></div>" +
+      '<div class="card stack" style="gap:0">' + list.map((e) =>
+        '<button class="row" data-exp="' + e.id + '" style="gap:12px;padding:10px 14px;text-align:left;width:100%;background:none;border:0;border-bottom:1px solid var(--line);cursor:pointer;color:inherit;font:inherit">' +
+          '<img src="/admin/expenses/' + e.id + '/photo" alt="" loading="lazy" style="width:44px;height:56px;object-fit:cover;border-radius:6px;background:var(--surface-2);flex:none">' +
+          '<span style="flex:1;min-width:0"><b>' + esc(e.vendor) + '</b><br><span class="small muted">' + esc(e.date) + " · " + esc(expCat(e.category)) + "</span>" +
+            (e.drive && e.drive.error ? ' <span class="pill p-wait">Not in Drive yet</span>' : "") + "</span>" +
+          '<b class="num">' + money(e.amount, true) + "</b></button>").join("") + "</div>";
+  }).join("") : '<div class="card pad"><p class="small muted" style="margin:0">No receipts for ' + d.year + " yet. Tap Take photo of receipt to add your first.</p></div>";
+  box.innerHTML = head + body;
+  const ys = document.getElementById("expYear");
+  if (ys) ys.addEventListener("change", () => { EXP.year = ys.value; loadExpenses(); });
+  box.querySelectorAll("[data-exp]").forEach((b) => b.addEventListener("click", () => expenseSheet((EXP.data.list || []).find((x) => x.id === b.dataset.exp))));
+}
+/** Add (photo given) or edit (existing record) one expense. */
+function expenseSheet(e, photo) {
+  const d = EXP.data || { categories: [], paidWith: ["Card", "Cash", "Zelle", "Check", "Other"] };
+  const today = njNow().date, v = e || { date: today, vendor: "", amount: "", tax: "", category: "", paidWith: "Card", note: "" };
+  const opt = (list, cur) => list.map((x) => '<option value="' + esc(x.id || x) + '"' + ((x.id || x) === cur ? " selected" : "") + ">" + esc(x.label || x) + "</option>").join("");
+  openSheet({
+    title: e ? "Receipt" : "Add receipt",
+    body:
+      '<img src="' + esc(photo || "/admin/expenses/" + e.id + "/photo") + '" alt="Receipt photo" style="width:100%;max-height:340px;object-fit:contain;border-radius:10px;background:var(--surface-2)">' +
+      (e && e.drive ? (e.drive.link ? '<p class="small" style="margin:0"><a href="' + esc(e.drive.link) + '" target="_blank" rel="noopener">Open the copy in Google Drive</a></p>' : '<p class="small muted" style="margin:0">Not in Google Drive yet: ' + esc(e.drive.error || "") + ' <button class="btn sm" id="xDrive">Try again</button></p>') : "") +
+      '<div class="grid2"><label class="field"><span>Date on receipt</span><input id="xDate" type="date" max="' + today + '" value="' + esc(v.date) + '"></label>' +
+      '<label class="field"><span>Store or vendor</span><input id="xVendor" maxlength="120" placeholder="Patel Brothers" value="' + esc(v.vendor) + '"></label></div>' +
+      '<div class="grid2"><label class="field"><span>Total paid ($)</span><input id="xAmount" type="number" inputmode="decimal" min="0" step="0.01" value="' + esc(v.amount === "" ? "" : Number(v.amount).toFixed(2)) + '"></label>' +
+      '<label class="field"><span>Of which sales tax ($)</span><input id="xTax" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Optional" value="' + esc(v.tax == null || v.tax === "" ? "" : Number(v.tax).toFixed(2)) + '"></label></div>' +
+      '<div class="grid2"><label class="field"><span>Category</span><select id="xCat"><option value="">Pick one…</option>' + opt(d.categories, v.category) + "</select></label>" +
+      '<label class="field"><span>Paid with</span><select id="xPaid">' + opt(d.paidWith, v.paidWith) + "</select></label></div>" +
+      '<label class="field"><span>Note (optional)</span><input id="xNote" maxlength="500" placeholder="e.g. Dal and rice for the Dec 11 batch" value="' + esc(v.note || "") + '"></label>' +
+      '<p class="small muted" id="xErr" style="margin:0;color:var(--bad)"></p>',
+    foot: (e ? '<button class="btn danger" id="xDel">Delete</button>' : "") + '<button class="btn" data-close>Cancel</button><button class="btn primary" id="xSave">' + (e ? "Save" : "Save receipt") + "</button>",
+    onMount: (sh) => {
+      const val = (id) => sh.querySelector(id).value.trim();
+      const err = (m) => { sh.querySelector("#xErr").textContent = m; };
+      sh.querySelector("#xSave").addEventListener("click", async () => {
+        const body = { date: val("#xDate"), vendor: val("#xVendor"), amount: val("#xAmount"), tax: val("#xTax"), category: val("#xCat"), paidWith: val("#xPaid"), note: val("#xNote") };
+        if (!body.vendor) return err("Enter the store or vendor.");
+        if (!(parseFloat(body.amount) > 0)) return err("Enter the receipt total.");
+        if (!body.category) return err("Pick a category.");
+        if (S.mode !== "live") { closeSheet(); toast("Preview only: saving works on the real admin page."); return; }
+        const btn = sh.querySelector("#xSave"); btn.disabled = true; btn.textContent = "Saving…";
+        try {
+          if (e) await api("PUT", "/admin/api/expenses/" + e.id, body);
+          else await api("POST", "/admin/api/expenses", Object.assign(body, { photo }));
+          closeSheet(); toast(e ? "Receipt updated" : "Receipt saved"); loadExpenses();
+        } catch (x) { err(expErr(x)); btn.disabled = false; btn.textContent = e ? "Save" : "Save receipt"; }
+      });
+      const dr = sh.querySelector("#xDrive");
+      if (dr) dr.addEventListener("click", async () => { dr.disabled = true; try { await api("POST", "/admin/api/expenses/" + e.id + "/drive"); closeSheet(); loadExpenses(); toast("Tried Google Drive again"); } catch (x) { err(expErr(x)); } });
+      const del = sh.querySelector("#xDel");
+      if (del) del.addEventListener("click", async () => {
+        if (del.dataset.sure !== "1") { del.dataset.sure = "1"; del.textContent = "Tap again to delete"; return; }
+        try { await api("DELETE", "/admin/api/expenses/" + e.id); closeSheet(); toast("Receipt deleted"); loadExpenses(); } catch (x) { err(expErr(x)); }
+      });
+    }
+  });
+}
+
 function viewBook() {
   setTimeout(loadBook, 0);
   return '<div><h2 class="h-page">Recipe book</h2><p class="sub">Your internal recipe cards. Only you can open them, here and in Chef\'s Kitchen inside the FTR-DOSE apps. Customers never see them.</p></div>' +
