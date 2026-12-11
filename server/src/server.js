@@ -22,7 +22,9 @@ app.use((req, res, next) => {
   next();
 });
 // Keep the raw body so Vonage's webhook signature can be checked.
-app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+const jsonBody = express.json({ verify: (req, res, buf) => { req.rawBody = buf; } });
+// Receipt photo uploads get their own, larger limit (expenses.js); everything else stays small.
+app.use((req, res, next) => (req.method === "POST" && req.path === "/admin/api/expenses" ? next() : jsonBody(req, res, next)));
 app.use(express.urlencoded({ extended: true }));
 
 /**
@@ -633,6 +635,7 @@ require("./legalPages").register(app);
 app.get("/r/:token", (req, res) => res.type("html").send(require("./recipes").webPage()));
 // Public: single-use gift QR codes on product packets (recipe + survey).
 require("./giftCodes").register(app, requireAdminAuth);
+require("./expenses").register(app, requireAdminAuth, express);
 
 // Last stop for any error: log the details, show the visitor a plain page with no internals.
 app.use((err, req, res, next) => {
