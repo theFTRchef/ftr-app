@@ -117,10 +117,29 @@ function isLiveDose(order) {
  * short window instead (default 2 hours) and the chef is told.
  * Returns { deadline (ms), rule, late }.
  */
+/** The order-by time of a pre-order's pickup day for the dishes in it, or null. */
+function preorderCutoff(order) {
+  const preorders = require("./preorders");
+  if (!preorders.isPreorderOrder(order)) return null;
+  const menu = menuStore.getMenu();
+  const e = preorders.all(menu).find((x) => x.date === order.eventDate);
+  if (!e) return null;
+  const scopes = preorders.scopesForCart(menu, order.cart || []);
+  const cuts = (scopes.length ? scopes : ["weekly"]).map((k) => (e.scopes[k] || e.scopes.weekly).cutoff);
+  return Math.min(...cuts);
+}
+
 function depositDeadline(order, s = settings(), now = Date.now()) {
   let deadline;
   let rule;
-  if (order.eventDate && order.type !== "custom") {
+  // Pre-orders: the deposit is due by the pickup day's order-by time (the
+  // earliest cutoff of the dishes in the cart), so everything is paid up
+  // before Chef shops and cooks.
+  const pre = order.eventDate && order.type !== "custom" ? preorderCutoff(order) : null;
+  if (pre) {
+    deadline = pre;
+    rule = "preorder";
+  } else if (order.eventDate && order.type !== "custom") {
     if (isLiveDose(order)) {
       deadline = njTime(shiftDate(order.eventDate, -s.ldsDaysBefore), s.ldsTime);
       rule = "lds";
@@ -145,7 +164,8 @@ function ruleSentence(menu) {
   const time = `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, "0")} ${hh < 12 ? "AM" : "PM"}`;
   return (
     `A Zelle deposit of ${s.depositPercent}% of the order plus all of the NJ sales tax locks in your date: catering is due ${days} before the day of your order, ` +
-    `and the LIVE Dose Station by ${time} ${s.ldsDaysBefore} days before the event (e.g. Wednesday for a Saturday).`
+    `the LIVE Dose Station by ${time} ${s.ldsDaysBefore} days before the event (e.g. Wednesday for a Saturday), ` +
+    `and pre-orders (Dose-in-a-Box and Chef's specials) by the order-by time.`
   );
 }
 
